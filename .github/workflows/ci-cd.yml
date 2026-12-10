@@ -1,0 +1,52 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build et push des images
+        run: |
+          TAG=${GITHUB_SHA::7}
+          docker build -t smiil33/cyclefast-php:$TAG --build-arg APP_VERSION=$TAG ./php
+          docker build -t smiil33/cyclefast-mysql:$TAG ./mysql
+          docker push smiil33/cyclefast-php:$TAG
+          docker push smiil33/cyclefast-mysql:$TAG
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Création du cluster kind
+        uses: helm/kind-action@v1
+        with:
+          config: kind-config.yaml
+          cluster_name: tp-renfdev
+
+      - name: Déploiement
+        run: |
+          TAG=${GITHUB_SHA::7}
+          kubectl apply -f k8s/
+          kubectl set image deploy/php php=smiil33/cyclefast-php:$TAG
+          kubectl set image deploy/mysql mysql=smiil33/cyclefast-mysql:$TAG
+          kubectl rollout status deploy/mysql --timeout=300s
+          kubectl rollout status deploy/php --timeout=300s
+          kubectl get pods,svc
+
+      - name: Test
+        run: |
+          sleep 10
+          curl -s http://localhost:8081/server-info.php
+          ./scripts/test-load-balancing.sh
